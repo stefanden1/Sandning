@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Plogrutter</title>
+<meta name="claude:search" content="En kartapp för plogning och sandning där man lägger in fasta körrutter som bockas av automatiskt när man kört dem med GPS. Rutterna ritas på en karta och listas med förloppsstaplar; körda delar blir gröna. Liknar ett ruttprotokoll eller en körlogg för vinterväghållning.">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b0b0b);--ink:light-dark(#111,#f2f2f2);--mut:light-dark(#666,#aaa);--line:light-dark(#e3e3e3,#262626);--mint:#b8f5d0;--ok:#1aa35c;--part:#f08c00;--todo:#8a8a8a;--trk:#2b6cff}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Inter,system-ui,sans-serif;overflow:hidden;display:grid;grid-template-rows:auto 1fr;padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
+button,input,select,textarea{font:inherit;font-size:16px;color:inherit}
+button{min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg);cursor:pointer;font-weight:600}
+button.pri{background:#111;color:#fff;border-color:#111}
+button.on{background:var(--mint);color:#111;border-color:var(--mint)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--trk);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)}
+h1{font:700 22px/1.05 "Space Grotesk",sans-serif;margin:0 auto 0 0}
+#stat{font-size:13px;color:var(--mut);width:100%}
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;min-height:0}
+#map{min-height:0;background:light-dark(#eef1ee,#1a1d1b)}
+aside{border-left:1px solid var(--line);overflow:auto;padding:12px;display:flex;flex-direction:column;gap:12px}
+@media(max-width:760px){main{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) 40%}aside{border-left:0;border-top:1px solid var(--line)}}
+.big{background:var(--mint);color:#111;border-radius:14px;padding:12px 14px}
+.big b{font:700 40px/1 "Space Grotesk",sans-serif;display:block}
+.r{border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:grid;gap:6px}
+.r h3{margin:0;font-size:16px;display:flex;justify-content:space-between;gap:8px}
+.bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%}
+.r small{color:var(--mut)}
+.row{display:flex;gap:6px;flex-wrap:wrap}.row button{flex:1}
+.x{min-height:36px;padding:0 10px;font-size:14px}
+label{font-size:14px;color:var(--mut)}
+input[type=range]{width:100%}
+.note{font-size:13px;color:var(--mut)}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--ink);width:min(560px,92vw)}
+dialog textarea{width:100%;height:200px;font-size:13px;font-family:ui-monospace,monospace}
+dialog input[type=text]{width:100%;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+#drawbar{position:absolute;z-index:999;left:50%;transform:translateX(-50%);top:12px;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:8px;display:none;gap:6px;box-shadow:0 4px 16px #0003}
+</style>
+<header>
+  <h1>Plogrutter</h1>
+  <button id="bGps" class="pri">Starta GPS</button>
+  <button id="bSim">Simulera</button>
+  <button id="bNew">Ny rutt</button>
+  <button id="bRound">Ny runda</button>
+  <button id="bMe">Min plats</button>
+  <div id="stat">Tryck Min plats för att hitta dig på kartan, sedan Ny rutt för att rita din första sträcka.</div>
+</header>
+<main>
+  <div id="map" style="position:relative"><div id="drawbar"><span id="dcount" style="align-self:center;padding:0 6px;font-size:14px">0 punkter</span><button id="dUndo" class="x">Ångra</button><button id="dDone" class="x pri">Klar</button><button id="dCancel" class="x">Avbryt</button></div></div>
+  <aside>
+    <div class="big"><b id="tot">0 %</b><span id="totTxt">av alla sträckor körda</span></div>
+    <div id="list"></div>
+    <div>
+      <label for="tol">Tolerans: <span id="tolV">15</span> m från linjen</label>
+      <input id="tol" type="range" min="5" max="40" value="15">
+    </div>
+    <div class="row"><button id="bExp" class="x">Exportera</button><button id="bImp" class="x">Importera</button><button id="bFit" class="x">Visa alla</button></div>
+    <p class="note">Rita en rutt med Ny rutt: zooma in, tryck punkt för punkt längs vägen och tryck Klar. Allt sparas i plattans webbläsare.</p>
+  </aside>
+</main>
+
+<dialog id="dlgName"><form method="dialog" id="fName"><p><b>Namn på rutten</b></p><input type="text" id="rName" placeholder="t.ex. Infarten"><div class="row" style="margin-top:10px"><button value="cancel" class="x">Avbryt</button><button id="okName" value="ok" class="x pri">Spara</button></div></form></dialog>
+<dialog id="dlgIO"><p><b id="ioT">Exportera</b></p><p class="note" id="ioN"></p><textarea id="ioTxt"></textarea><div class="row" style="margin-top:10px"><input type="file" id="ioFile" accept=".json,.geojson,.gpx" style="display:none"><button id="ioPick" class="x">Välj fil…</button><button id="ioCopy" class="x">Kopiera</button><button id="ioOk" class="x pri">Läs in</button><button id="ioClose" class="x">Stäng</button></div></dialog>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+{
+const KEY='plogrutter.v1', STEP=8, DONE_AT=0.9;
+const $=i=>document.getElementById(i);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// --- geometri (platt approximation, räcker gott på några km) ---
+const R=6371000, rad=Math.PI/180;
+const dist=(a,b)=>{const x=(b[1]-a[1])*rad*Math.cos((a[0]+b[0])/2*rad),y=(b[0]-a[0])*rad;return Math.hypot(x,y)*R};
+function densify(pts){const out=[pts[0]];for(let i=1;i<pts.length;i++){const a=pts[i-1],b=pts[i],d=dist(a,b),n=Math.max(1,Math.ceil(d/STEP));for(let k=1;k<=n;k++)out.push([a[0]+(b[0]-a[0])*k/n,a[1]+(b[1]-a[1])*k/n])}return out}
+const lenOf=p=>p.reduce((s,q,i)=>i?s+dist(p[i-1],q):0,0);
+
+// --- exempeldata ---
+function demo(){const c=[57.7089,11.9746],o=(dy,dx)=>[c[0]+dy/111320,c[1]+dx/(111320*Math.cos(c[0]*rad))];
+return [
+ {id:'d1',name:'Infarten',pts:[o(0,0),o(40,10),o(90,15),o(140,40)]},
+ {id:'d2',name:'Bygata norr',pts:[o(140,40),o(170,120),o(190,240),o(230,330)]},
+ {id:'d3',name:'Vändplanen',pts:[o(140,40),o(160,-60),o(150,-150),o(110,-180),o(90,-130)]},
+ {id:'d4',name:'Grannens väg',pts:[o(190,240),o(110,260),o(40,300)]}]}
+
+// --- lagring ---
+let S;
+try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
+if(!S||!Array.isArray(S.routes))S={routes:[],done:{},tol:15};
+// ta bort gamla exempelrutter från första utkastet
+S.routes=S.routes.filter(r=>!/^d[1-4]$/.test(r.id));
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+
+// --- karta ---
+const map=L.map('map',{zoomControl:true});
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+const layer=L.layerGroup().addTo(map), track=L.polyline([],{color:getComputedStyle(document.documentElement).getPropertyValue('--trk').trim()||'#2b6cff',weight:3,opacity:.6}).addTo(map);
+let me=null, samples={};
+
+function prep(){samples={};for(const r of S.routes){samples[r.id]=densify(r.pts);const d=S.done[r.id];if(!d||d.length!==samples[r.id].length)S.done[r.id]=new Array(samples[r.id].length).fill(0)}}
+const frac=r=>{const d=S.done[r.id];return d.reduce((a,b)=>a+b,0)/d.length};
+const col=f=>f>=DONE_AT?'#1aa35c':f>0?'#f08c00':'#8a8a8a';
+
+function draw(){
+ layer.clearLayers();
+ for(const r of S.routes){
+  const f=frac(r),sm=samples[r.id],d=S.done[r.id];
+  L.polyline(r.pts,{color:col(f),weight:f>=DONE_AT?6:9,opacity:f>=DONE_AT?.9:.55}).bindTooltip(esc(r.name)).addTo(layer);
+  if(f<DONE_AT){let seg=[];for(let i=0;i<sm.length;i++){if(d[i])seg.push(sm[i]);else{if(seg.length>1)L.polyline(seg,{color:'#1aa35c',weight:6}).addTo(layer);seg=[]}}if(seg.length>1)L.polyline(seg,{color:'#1aa35c',weight:6}).addTo(layer)}
+ }
+ list();
+}
+function list(){
+ let tot=0,dn=0;
+ $('list').innerHTML=S.routes.map(r=>{const f=frac(r),m=lenOf(r.pts);tot+=m;dn+=m*Math.min(1,f/DONE_AT);
+  return `<div class="r"><h3><span>${f>=DONE_AT?'✓ ':''}${esc(r.name)}</span><span>${Math.round(f*100)} %</span></h3><div class="bar"><i style="width:${Math.round(f*100)}%;background:${col(f)}"></i></div><small>${Math.round(m)} m</small><div class="row"><button class="x" data-z="${esc(r.id)}">Visa</button><button class="x" data-u="${esc(r.id)}">Nollställ</button><button class="x" data-del="${esc(r.id)}">Ta bort</button></div></div>`}).join('')||'<p class="note">Inga rutter än. Tryck Ny rutt.</p>';
+ const p=tot?Math.round(dn/tot*100):0;$('tot').textContent=p+' %';
+ const left=S.routes.filter(r=>frac(r)<DONE_AT).length;$('totTxt').textContent=left?`${left} av ${S.routes.length} sträckor kvar`:'Alla sträckor körda!';
+}
+$('list').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+ const id=b.dataset.z||b.dataset.u||b.dataset.del,r=S.routes.find(x=>x.id===id);if(!r)return;
+ if(b.dataset.z)map.fitBounds(L.latLngBounds(r.pts),{padding:[40,40]});
+ if(b.dataset.u){S.done[id].fill(0);save();draw()}
+ if(b.dataset.del){if(b.dataset.sure){S.routes=S.routes.filter(x=>x!==r);delete S.done[id];prep();save();draw()}else{b.dataset.sure=1;b.textContent='Säker?';setTimeout(()=>{if(b.isConnected){delete b.dataset.sure;b.textContent='Ta bort'}},3000)}}
+});
+
+// --- positionshantering ---
+let last=null;
+function onPos(lat,lng,acc){
+ const p=[lat,lng];
+ if(!me)me=L.circleMarker(p,{radius:9,color:'#fff',weight:3,fillColor:'#2b6cff',fillOpacity:1}).addTo(map);else me.setLatLng(p);
+ if(acc!=null&&acc>30){$('stat').textContent=`Svag GPS (±${Math.round(acc)} m) – räknas inte`;return}
+ // fyll i mellan punkter så glesa uppdateringar inte hoppar över bitar
+ const pts=last&&dist(last,p)<200?densify([last,p]):[p];last=p;
+ track.addLatLng(p);
+ let changed=false;const tol=S.tol;
+ for(const r of S.routes){const sm=samples[r.id],d=S.done[r.id];
+  for(const q of pts)for(let i=0;i<sm.length;i++)if(!d[i]&&dist(q,sm[i])<=tol){d[i]=1;changed=true}}
+ if(changed){save();draw()}
+ if(follow)map.panTo(p,{animate:false});
+ $('stat').textContent=(mode==='gps'?'GPS':'Simulering')+(acc!=null?` ±${Math.round(acc)} m`:'')+' · körs';
+}
+
+let mode=null,watch=null,follow=true,lock=null;
+async function keepAwake(){try{lock=await navigator.wakeLock?.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(mode&&document.visibilityState==='visible')keepAwake()});
+function stop(){if(watch!=null)navigator.geolocation.clearWatch(watch);watch=null;mode=null;last=null;try{lock?.release()}catch(e){}
+ $('bGps').textContent='Starta GPS';$('bGps').classList.remove('on');$('bSim').classList.remove('on');$('stat').textContent='Stoppad.'}
+$('bGps').onclick=()=>{
+ if(mode==='gps')return stop();stop();
+ if(!navigator.geolocation){$('stat').textContent='Webbläsaren saknar GPS-stöd.';return}
+ mode='gps';$('bGps').textContent='Stoppa GPS';$('bGps').classList.add('on');$('stat').textContent='Väntar på GPS…';keepAwake();
+ watch=navigator.geolocation.watchPosition(p=>onPos(p.coords.latitude,p.coords.longitude,p.coords.accuracy),
+  e=>{$('stat').textContent='GPS fungerar inte här ('+e.message+'). Sidan behöver ligga på https och få platsbehörighet. Prova Simulera.';},
+  {enableHighAccuracy:true,maximumAge:0,timeout:20000});
+};
+$('bSim').onclick=()=>{if(mode==='sim')return stop();stop();mode='sim';$('bSim').classList.add('on');$('stat').textContent='Simulering: tryck på kartan för att köra dit.'};
+let anim=null;
+map.on('click',e=>{
+ if(drawing){dpts.push([e.latlng.lat,e.latlng.lng]);dline.setLatLngs(dpts);$('dcount').textContent=dpts.length+' punkter';return}
+ if(mode!=='sim')return;
+ const to=[e.latlng.lat,e.latlng.lng],from=last||to,d=dist(from,to),n=Math.max(1,Math.ceil(d/4));let k=0;
+ clearInterval(anim);anim=setInterval(()=>{k++;onPos(from[0]+(to[0]-from[0])*k/n,from[1]+(to[1]-from[1])*k/n,null);if(k>=n)clearInterval(anim)},30);
+});
+map.on('dragstart',()=>{follow=false});
+$('bFit').onclick=()=>{follow=true;fit()};
+
+$('bRound').onclick=()=>{const b=$('bRound');if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Nollställ allt?';setTimeout(()=>{delete b.dataset.sure;b.textContent='Ny runda'},3000);return}
+ delete b.dataset.sure;b.textContent='Ny runda';for(const k in S.done)S.done[k].fill(0);track.setLatLngs([]);last=null;save();draw()};
+
+// --- rita ny rutt ---
+let drawing=false,dpts=[],dline=null;
+$('bNew').onclick=()=>{drawing=true;dpts=[];dline=L.polyline([],{color:'#2b6cff',weight:5,dashArray:'6 6'}).addTo(map);$('drawbar').style.display='flex';$('dcount').textContent='0 punkter';$('stat').textContent='Tryck längs vägen, punkt för punkt. Klar när du är framme.'};
+const endDraw=()=>{drawing=false;if(dline)map.removeLayer(dline);dline=null;$('drawbar').style.display='none'};
+$('dUndo').onclick=()=>{dpts.pop();dline.setLatLngs(dpts);$('dcount').textContent=dpts.length+' punkter'};
+$('dCancel').onclick=endDraw;
+$('dDone').onclick=()=>{if(dpts.length<2){$('stat').textContent='Minst två punkter behövs.';return}$('rName').value='';$('dlgName').showModal();$('rName').focus()};
+$('dlgName').addEventListener('close',()=>{if($('dlgName').returnValue!=='ok')return;
+ const id='r'+Date.now().toString(36);S.routes.push({id,name:$('rName').value.trim()||'Rutt '+(S.routes.length+1),pts:dpts.slice()});endDraw();prep();save();draw();$('stat').textContent='Rutt sparad.'});
+
+// --- export / import (GeoJSON eller GPX) ---
+function toGeo(){return JSON.stringify({type:'FeatureCollection',features:S.routes.map(r=>({type:'Feature',properties:{name:r.name},geometry:{type:'LineString',coordinates:r.pts.map(p=>[+p[1].toFixed(6),+p[0].toFixed(6)])}}))},null,1)}
+function fromText(t){
+ const out=[];t=t.trim();
+ if(t.startsWith('<')){const x=new DOMParser().parseFromString(t,'application/xml');
+  x.querySelectorAll('trk,rte').forEach((el,i)=>{const pts=[...el.querySelectorAll('trkpt,rtept')].map(p=>[+p.getAttribute('lat'),+p.getAttribute('lon')]);if(pts.length>1)out.push({name:el.querySelector('name')?.textContent||'GPX '+(i+1),pts})})}
+ else{const g=JSON.parse(t);for(const f of g.features||[g]){const gm=f.geometry||f,ls=gm.type==='MultiLineString'?gm.coordinates:gm.type==='LineString'?[gm.coordinates]:[];
+  ls.forEach((c,j)=>out.push({name:(f.properties?.name||'Rutt')+(ls.length>1?' '+(j+1):''),pts:c.map(q=>[q[1],q[0]])}))}}
+ return out}
+const io=(imp)=>{$('ioT').textContent=imp?'Importera':'Exportera';$('ioN').textContent=imp?'Klistra in GeoJSON eller GPX, eller välj en fil. Rutterna läggs till de befintliga.':'Kopiera texten och spara som .geojson, t.ex. för att flytta rutterna till en annan platta.';
+ $('ioTxt').value=imp?'':toGeo();$('ioOk').style.display=imp?'':'none';$('ioPick').style.display=imp?'':'none';$('dlgIO').showModal()};
+$('bExp').onclick=()=>io(false);$('bImp').onclick=()=>io(true);
+$('ioClose').onclick=()=>$('dlgIO').close();
+$('ioCopy').onclick=async()=>{try{await navigator.clipboard.writeText($('ioTxt').value);$('ioCopy').textContent='Kopierat'}catch(e){$('ioTxt').select()}};
+$('ioPick').onclick=()=>$('ioFile').click();
+$('ioFile').onchange=async e=>{const f=e.target.files[0];if(f)$('ioTxt').value=await f.text()};
+$('ioOk').onclick=()=>{try{const rs=fromText($('ioTxt').value);rs.forEach((r,i)=>S.routes.push({id:'i'+Date.now().toString(36)+i,...r}));prep();save();draw();fit();$('dlgIO').close();$('stat').textContent=rs.length+' rutter inlästa.'}catch(e){$('ioN').textContent='Kunde inte läsa: '+e.message}};
+
+$('tol').value=S.tol;$('tolV').textContent=S.tol;
+$('tol').oninput=e=>{S.tol=+e.target.value;$('tolV').textContent=S.tol;save()};
+
+function fit(){const all=S.routes.flatMap(r=>r.pts);if(all.length)map.fitBounds(L.latLngBounds(all),{padding:[30,30]});else map.setView([59.63,12.85],12)}
+$('bMe').onclick=()=>{if(!navigator.geolocation){$('stat').textContent='Webbläsaren saknar GPS-stöd.';return}$('stat').textContent='Letar efter din position…';
+ navigator.geolocation.getCurrentPosition(p=>{const q=[p.coords.latitude,p.coords.longitude];map.setView(q,17);if(!me)me=L.circleMarker(q,{radius:9,color:'#fff',weight:3,fillColor:'#2b6cff',fillOpacity:1}).addTo(map);else me.setLatLng(q);$('stat').textContent='Här är du (±'+Math.round(p.coords.accuracy)+' m).'},e=>{$('stat').textContent='Hittar inte positionen: '+e.message+'. Kolla att Safari får använda plats.'},{enableHighAccuracy:true,timeout:20000})};
+prep();draw();fit();
+}
+</script>
+</body>
+</html>
